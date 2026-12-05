@@ -9578,6 +9578,7 @@ certificate_info() {
      local common_primes_file="$TESTSSL_INSTALL_DIR/etc/common-primes.txt"
      local -i lineno_matched=0
      local cert_keyusage cert_ext_keyusage short_keyAlgo
+     local ca_key_algo ca_keytype ca_finding
      local outok=true
      local days2expire ocsp_uri crl
      local startdate enddate issuer_CN issuer_C issuer_O issuer sans san all_san="" cn
@@ -10682,6 +10683,62 @@ certificate_info() {
           fileout "intermediate_cert_notAfter <#${i}>${json_postfix}" "$expok" "$enddate"
           fileout "intermediate_cert_expiration <#${i}>${json_postfix}" "$expok" "$cn_finding"
           fileout "intermediate_cert_chain <#${i}>${json_postfix}" "INFO" "$cn <-- $issuer_CN"
+     done
+
+          # Display the public key type of every CA certificate the server provided (the intermediates,
+     # plus the root certificate if the server sends it along), as it is not shown anywhere else.
+     # This is purely informational: no verdict is passed on the key types found. A root certificate
+     # which is not sent by the server is not part of the provided chain and thus cannot be displayed
+     # here (neither AIA chasing nor resolving the trust anchor from a local trust store is done).
+     # If a provided CA certificate uses an ECDSA P-256 key, a note is added: Chrome announced it
+     # intends to stop trusting certificate chains that include a CA certificate with an ECDSA P-256
+     # key on 2027-03-15, see
+     # https://blog.google/security/keeping-https-connections-safe-in-chrome/
+     out "$indent"; pr_bold " Intermediate CA key type     "
+     jsonID="intermediate_cert_keytype"
+     if [[ $certificates_provided -le 1 ]]; then
+          outln "-- (server did not provide any CA certificate)"
+          fileout "${jsonID}${json_postfix}" "INFO" "server did not provide any CA certificate"
+     fi
+          for (( i=1; i < certificates_provided; i++ )); do
+          ca_key_algo="$(awk -F':' '/Public Key Algorithm:/ { print $2; if (++Match >= 1) exit; }' <<< "${intermediate_certs_txt[i]}")"
+          ca_key_algo="${ca_key_algo// /}"
+          cn="$(awk '/Subject:/{stop=NR+5}; NR<=stop' <<< "${intermediate_certs_txt[i]}" | awk -F= '/CN/ { print $NF }')"
+          [[ -z "$cn" ]] && cn="FIXME: cn error"
+          cn="$(strip_leading_space "$cn")"
+          case "$ca_key_algo" in
+               id-ecPublicKey)
+                    ca_keytype="ECDSA"
+                    if [[ "${intermediate_certs_txt[i]}" =~ NIST\ CURVE:\ (P-[0-9]+) ]]; then
+                         ca_keytype+=" ${BASH_REMATCH[1]}"
+                    elif [[ "${intermediate_certs_txt[i]}" =~ ASN1\ OID:\ prime256v1 ]]; then
+                         ca_keytype+=" P-256"
+                    elif [[ "${intermediate_certs_txt[i]}" =~ ASN1\ OID:\ secp384r1 ]]; then
+                         ca_keytype+=" P-384"
+                    elif [[ "${intermediate_certs_txt[i]}" =~ ASN1\ OID:\ secp521r1 ]]; then
+                         ca_keytype+=" P-521"
+                    fi
+                    ;;
+                    rsaEncryption)
+                    ca_keytype="RSA"
+                    if [[ "${intermediate_certs_txt[i]}" =~ Public-Key:\ \(([0-9]+)\ bit\) ]]; then
+                         ca_keytype+=" ${BASH_REMATCH[1]} bit"
+                    fi
+                    ;;
+               ED25519|1.3.101.112) ca_keytype="Ed25519" ;;
+               ED448|1.3.101.113)   ca_keytype="Ed448" ;;
+               "")                  ca_keytype="could not be determined" ;;
+               *)                   ca_keytype="$ca_key_algo" ;;
+          esac
+          [[ $i -gt 1 ]] && out "$spaces"
+          ca_finding="key type of CA certificate #${i} ($cn) provided by the server: $ca_keytype"
+          if [[ "$ca_keytype" == "ECDSA P-256" ]]; then
+               outln "#${i}: $ca_keytype ($cn) -- note: Chrome announced it intends to stop trusting chains that include a P-256 CA key on 2027-03-15"
+               ca_finding+="; note: Chrome announced it intends to stop trusting certificate chains that include a CA certificate with an ECDSA P-256 key on 2027-03-15"
+          else
+               outln "#${i}: $ca_keytype ($cn)"
+          fi
+          fileout "${jsonID} <#${i}>${json_postfix}" "INFO" "$ca_finding"
      done
 
      # Courtesy Hanno Böck (see https://github.com/hannob/badocspcert)
